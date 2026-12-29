@@ -41,12 +41,15 @@ class OutboxRelayTest {
     ) : HistoryUploader(mock(S3Client::class.java), S3Properties(BUCKET)) {
         val uploads = CopyOnWriteArrayList<Upload>()
         val attempts = CopyOnWriteArrayList<List<UUID>>()
+        /** 올라간 줄 원문 — 작은 줄만 넣는 테스트에서 본다 */
+        val texts = CopyOnWriteArrayList<String>()
 
         override fun put(target: HistoryTarget, partition: String, fileName: String, gzipped: ByteArray, lines: Int) {
             val texts = GZIPInputStream(gzipped.inputStream()).bufferedReader().readLines()
             val eventIds = texts.map { UUID.fromString(JSON.readTree(it).get(EVENT_ID).asText()) }
             attempts.add(eventIds)
             failure(eventIds)
+            texts.filterTo(this.texts) { it.length < SMALL_CHARS }
             uploads.add(Upload(target, eventIds, texts.map { JSON.readTree(it).get(HISTORY_TYPE).asText() }.toSet(), texts.sumOf { it.toByteArray().size.toLong() }))
         }
 
@@ -253,6 +256,36 @@ class OutboxRelayTest {
         assertEquals(0, count(OUTBOX))
     }
 
+    @Test
+    fun `수검자·회차 이력은 연락처를 빼고 올리고 직원 이력은 그대로 올린다`() {
+        listOf(HistoryTarget.EXAMINEE, HistoryTarget.TEST, HistoryTarget.STAFF).forEach { jdbc.update(INSERT_CONTACT_SQL, it.name) }
+        val uploader = RecordingUploader()
+
+        drain(relay(uploader, DEFAULT_MAX_BATCH_BYTES))
+
+        val snapshots = uploader.texts.map { JSON.readTree(it) }.associate { it.get(HISTORY_TYPE).asText() to it.get(PAYLOAD) }
+        EXAMINEE_CONTACT_TARGETS.forEach { target ->
+            val snapshot = snapshots.getValue(target.typeName)
+            assertEquals(setOf("name", "diagnosis", "meta"), snapshot.fieldNames().asSequence().toSet())
+            assertEquals(setOf("name", "age"), snapshot.get("meta").fieldNames().asSequence().toSet())
+        }
+        assertTrue(uploader.texts.filterNot { "\"${HistoryTarget.STAFF.typeName}\"" in it }.none { CONTACT_VALUE in it })
+        assertEquals(CONTACT_VALUE, snapshots.getValue(HistoryTarget.STAFF.typeName).get("phone").asText())
+        assertEquals(0, count(OUTBOX))
+    }
+
+    @Test
+    fun `스냅샷이 객체가 아닌 수검자 이력도 멈추지 않고 dead 로 보낸다`() {
+        jdbc.update(INSERT_MALFORMED_SQL, HistoryTarget.EXAMINEE.name)
+        val uploader = RecordingUploader()
+
+        drain(relay(uploader, DEFAULT_MAX_BATCH_BYTES))
+
+        assertTrue(uploader.uploads.isEmpty())
+        assertEquals(1, count(DEAD))
+        assertEquals(0, count(OUTBOX))
+    }
+
     private fun relay(
         uploader: HistoryUploader,
         maxBatchBytes: Long,
@@ -333,6 +366,17 @@ class OutboxRelayTest {
             INSERT INTO history_outbox (event_id, history_type, occurred_at, payload)
             VALUES (gen_random_uuid(), ?, timestamptz '2026-10-26 10:00:00+09' + ? * interval '1 millisecond',
                     jsonb_build_object('change_type', 'UPDATE', 'payload', jsonb_build_object('rawData', repeat('가', ?))))
+        """
+        const val PAYLOAD = "payload"
+        const val CONTACT_VALUE = "연락처값"
+        const val INSERT_CONTACT_SQL = """
+            INSERT INTO history_outbox (event_id, history_type, payload)
+            VALUES (gen_random_uuid(), ?, jsonb_build_object('change_type', 'UPDATE', 'payload', jsonb_build_object(
+                'name', '홍길동', 'diagnosis', '진단', 'phone', '$CONTACT_VALUE', 'address', '$CONTACT_VALUE', 'note', '$CONTACT_VALUE',
+                'guardian_name', '$CONTACT_VALUE', 'guardian_phone', '$CONTACT_VALUE', 'guardian_address', '$CONTACT_VALUE',
+                'meta', jsonb_build_object('name', '홍길동', 'age', 70, 'phone', '$CONTACT_VALUE', 'address', '$CONTACT_VALUE',
+                    'note', '$CONTACT_VALUE', 'guardianName', '$CONTACT_VALUE', 'guardianPhone', '$CONTACT_VALUE',
+                    'guardianAddress', '$CONTACT_VALUE'))))
         """
         const val INSERT_MALFORMED_SQL = """
             INSERT INTO history_outbox (event_id, history_type, occurred_at, payload)

@@ -34,10 +34,13 @@ class HistoryBackfillTest {
 
     private class RecordingUploader : HistoryUploader(mock(S3Client::class.java), S3Properties(BUCKET)) {
         val uploads = mutableListOf<Upload>()
+        /** 올라간 수검자 이력 줄 원문 */
+        val examineeTexts = mutableListOf<String>()
 
         override fun put(target: HistoryTarget, partition: String, fileName: String, gzipped: ByteArray, lines: Int) {
             val texts = GZIPInputStream(gzipped.inputStream()).bufferedReader().readLines()
             val parsed = texts.map { JSON.readTree(it) }.map { Line(UUID.fromString(it.get(EVENT_ID).asText()), it.get(EXAMINEE_ID).asText()) }
+            if (target == HistoryTarget.EXAMINEE) examineeTexts.addAll(texts)
             uploads.add(Upload(target, fileName, parsed, texts.sumOf { it.toByteArray().size.toLong() }))
         }
 
@@ -108,6 +111,20 @@ class HistoryBackfillTest {
         assertEquals(2, uploads.single().lines.size)
     }
 
+    @Test
+    fun `수검자 이력은 연락처를 빼고 올린다`() {
+        insertExamineeRows(1)
+        val uploader = RecordingUploader()
+
+        backfill(uploader, mock(ConfigurableApplicationContext::class.java), DEFAULT_MAX_BATCH_BYTES).run(DefaultApplicationArguments())
+
+        val text = uploader.examineeTexts.single()
+        val snapshot = JSON.readTree(text).get(PAYLOAD)
+        assertTrue(CONTACT_VALUE !in text)
+        assertTrue(ExamineeContactField.entries.none { snapshot.has(it.column) })
+        assertEquals("홍길동", snapshot.get("name").asText())
+    }
+
     private fun backfill(uploader: HistoryUploader, context: ConfigurableApplicationContext, maxBatchBytes: Long) = HistoryBackfill(
         jdbc,
         uploader,
@@ -135,6 +152,8 @@ class HistoryBackfillTest {
         const val POOL_SIZE = 2
         const val EVENT_ID = "event_id"
         const val EXAMINEE_ID = "examinee_id"
+        const val PAYLOAD = "payload"
+        const val CONTACT_VALUE = "연락처값"
         const val EXAMINEE = "hg261026-a000011"
         const val TEST_SUB_HISTORY = "test_sub_history"
         const val EXAMINEE_HISTORY = "examinee_history"
@@ -160,6 +179,7 @@ class HistoryBackfillTest {
             );
             CREATE TABLE $SCHEMA.examinee_history (
                 history_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, id varchar(30), name varchar(50),
+                phone text, address text, guardian_name text, guardian_phone text, guardian_address text, note text,
                 change_type varchar(20), changed_by varchar(50), change_reason text, device_info text, app_version varchar(30),
                 changed_at timestamptz, created_at timestamptz, updated_at timestamptz, event_id uuid UNIQUE
             );
@@ -169,8 +189,9 @@ class HistoryBackfillTest {
             VALUES (?, 'ht261026-a000011', jsonb_build_object('answers', repeat('가', ?)), 'UPDATE', timestamptz '2026-10-26 10:00:00+09')
         """
         const val INSERT_EXAMINEE_SQL = """
-            INSERT INTO examinee_history (id, name, change_type, created_at)
-            VALUES ('$EXAMINEE', '홍길동', 'CREATE', timestamptz '2026-10-26 10:00:00+09')
+            INSERT INTO examinee_history (id, name, phone, address, guardian_name, guardian_phone, guardian_address, note, change_type, created_at)
+            VALUES ('$EXAMINEE', '홍길동', '$CONTACT_VALUE', '$CONTACT_VALUE', '$CONTACT_VALUE', '$CONTACT_VALUE', '$CONTACT_VALUE',
+                    '$CONTACT_VALUE', 'CREATE', timestamptz '2026-10-26 10:00:00+09')
         """
         const val MARK_RELAYED_SQL = "UPDATE test_sub_history SET event_id = gen_random_uuid() WHERE history_id = 2"
     }

@@ -31,6 +31,7 @@ s3://{bucket}/{prefix/}{test_sub|examinee|staff|test}/dt=YYYY-MM-DD/hour=HH/{첫
 
 - 한 줄 = 이력 한 건(JSON). gzip 으로 압축한다.
 - `dt`·`hour` 는 이력 시각(한국 시간) — Athena 에서 기간으로 좁혀 읽는다.
+- **수검자 연락처는 올리지 않는다** — 수검자·회차 이력(회차 `meta` 포함)에서 전화·주소·보호자 이름·보호자 전화·보호자 주소·비고를 빼고 올린다(백필도 같다). 목록은 `ExamineeContactField`. 올라간 뒤에는 아웃박스 행이 지워지므로 뺀 값은 이력 어디에도 남지 않는다. 직원 이력의 연락처는 빼지 않는다.
 
 ## 멱등성
 
