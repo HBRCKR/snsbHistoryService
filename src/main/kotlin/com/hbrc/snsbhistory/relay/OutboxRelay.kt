@@ -48,6 +48,7 @@ import java.util.zip.GZIPOutputStream
  * - 권한·버킷 없음 같은 설정 오류는 지표를 따로 올린다(사람이 고쳐야 한다)
  * - S3 호출은 시간 상한이 있다([S3Properties.callTimeoutMs]) — 느린 S3 때문에 트랜잭션·행 잠금을 오래 쥐지 않는다
  *
+ * - 수검자 연락처([ExamineeContactField])는 줄을 만들 때 뺀다 — 아웃박스에는 남아 있다가 행을 지울 때 같이 사라진다
  * - 유실 없음: 행은 업로드가 성공한 뒤에만 지운다
  * - 중복 가능(at-least-once): 업로드 뒤 커밋 전에 죽거나 롤백되면 다시 올라간다 — 읽을 때 event_id 로 거른다
  * - 종료: 닫힐 때 새 묶음을 잡지 않고, 진행 중인 묶음의 업로드 → 삭제 → 커밋까지 마친다(스케줄러가 기다린다)
@@ -248,9 +249,18 @@ class OutboxRelay(
             "WHEN '${it.name}' THEN '${it.typeName}'"
         }
 
-        /** 한 줄 = payload(조회 키·변경 정보·스냅샷) + event_id·schema_version·history_type·changed_at. 자리표: schema_version */
+        private val CONTACT_TYPES = EXAMINEE_CONTACT_TARGETS.joinToString(", ") { "'${it.name}'" }
+
+        /** 수검자 연락처를 뺀 payload. 스냅샷이 객체가 아닌 깨진 행은 그대로(보내지 않고 dead 로 간다) */
+        private val PAYLOAD_SQL = """
+            CASE WHEN history_type IN ($CONTACT_TYPES) AND jsonb_typeof(payload -> 'payload') = 'object'
+                 THEN payload || jsonb_build_object('payload', ${withoutExamineeContact("payload -> 'payload'")})
+                 ELSE payload END
+        """
+
+        /** 한 줄 = payload(조회 키·변경 정보·연락처를 뺀 스냅샷) + event_id·schema_version·history_type·changed_at. 자리표: schema_version */
         private val LINE_SQL = """
-            (payload || jsonb_build_object('event_id', event_id, 'schema_version', ?::int,
+            (($PAYLOAD_SQL) || jsonb_build_object('event_id', event_id, 'schema_version', ?::int,
                                            'history_type', $TYPE_NAME_SQL, 'changed_at', occurred_at))::text
         """
 

@@ -125,9 +125,15 @@ class HistoryBackfill(
                 'changed_by', h.changed_by, 'change_reason', h.change_reason,
                 'device_info', h.device_info, 'app_version', h.app_version,
                 'examinee_id', $examineeId, 'test_id', $testId, 'sub_id', $subId,
-                'payload', to_jsonb(h) - ARRAY[$META_COLUMNS]
+                'payload', ${snapshotSqlOf(target)}
             )::text
         """.trimIndent()
+    }
+
+    /** 그때의 대상 스냅샷 — 수검자 이력은 relay 와 같이 연락처를 뺀다([ExamineeContactField]) */
+    private fun snapshotSqlOf(target: HistoryTarget): String {
+        val snapshot = "to_jsonb(h) - ARRAY[$META_COLUMNS]"
+        return if (target in EXAMINEE_CONTACT_TARGETS) withoutExamineeContact(snapshot) else snapshot
     }
 
     private fun joinOf(target: HistoryTarget): String = keysOf(target).join
